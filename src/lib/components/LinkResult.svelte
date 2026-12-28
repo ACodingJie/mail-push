@@ -1,6 +1,6 @@
-<script>
+<script lang="ts">
   export let link = '';
-  export let onCopy;
+  export let onCopy: () => void;
   export let copyButtonText = '复制';
 </script>
 
@@ -24,17 +24,17 @@
   }
   
   button {
-    background-color: #4CAF50;
+    background-color: #2563eb;
     color: white;
-    padding: 10px 20px;
+    padding: 8px 16px;
     border: none;
-    border-radius: 4px;
+    border-radius: 6px;
     cursor: pointer;
-    font-size: 14px;
-    transition: background-color 0.3s ease;
+    font-size: 13px;
+    transition: background-color 0.2s ease;
   }
-  
+
   button:hover {
-    background-color: #45a049;
+    background-color: #1d4ed8;
   }
 </style> 

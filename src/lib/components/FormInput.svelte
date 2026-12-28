@@ -1,9 +1,9 @@
-<script>
+<script lang="ts">
   export let id = '';
   export let label = '';
   export let value = '';
   export let placeholder = '';
-  export let autocomplete = '';
+  export let autocomplete: 'on' | 'off' = 'off';
 </script>
 
 <div class="form-group">

@@ -1,78 +1,118 @@
 <script lang="ts">
   import FormInput from '$lib/components/FormInput.svelte';
-  import FormSelect from '$lib/components/FormSelect.svelte';
   import TabPanel from '$lib/components/TabPanel.svelte';
   import WebhookTab from '$lib/components/WebhookTab.svelte';
   import ProjectInfo from '$lib/components/ProjectInfo.svelte';
-  import {fetchMailProviders, fetchWebhookFormats, type MailProvider, type WebhookFormat} from '$lib/api';
+  import {
+    fetchPublicConfig,
+    fetchWebhookFormats,
+    sendTestWebhook,
+    type PublicConfig,
+    type TestSendResult,
+    type WebhookFormat
+  } from '$lib/api';
   import { onMount } from 'svelte';
-  
-  // 状态变量
-  let provider = '';
-  let mailUser = '';
-  let mailToken = '';
-  let showResult = false;
-  let activeTab = 'wechat'; // 默认显示企业微信标签页
-  
-  // 动态数据
-  let mailProviders: MailProvider[] = [];
+
+  let webhookToken = '';
+  let recipientEmail = '';
+  let activeTab = 'send';
+
+  let publicConfig: PublicConfig | null = null;
   let webhookFormats: WebhookFormat[] = [];
-  let tabs: any[] = [];
-  
-  // 页面加载时获取数据
+  let tabs: { id: string; label: string }[] = [];
+  let loadError = '';
+
+  let copyButtonText: Record<string, string> = {};
+  let testingMap: Record<string, boolean> = {};
+  let testResultMap: Record<string, TestSendResult | null> = {};
+
   onMount(async () => {
-    // 获取邮件服务商列表
-    mailProviders = await fetchMailProviders();
-    provider = mailProviders[0].key
-    
-    // 获取WebHook格式列表
-    webhookFormats = await fetchWebhookFormats();
-    
-    // 动态生成标签页
-    tabs = webhookFormats.map(format => ({
-      id: format.key,
-      label: format.name
-    }));
-    
-    // 设置默认激活的标签页
-    if (tabs.length > 0) {
-      activeTab = tabs[0].id;
-    }
-  });
-  
-  // 生成链接函数
-  function generateLink() {
-    if (!provider || !mailUser || !mailToken) {
-      alert('请填写所有字段！');
+    const [cfg, formats] = await Promise.all([fetchPublicConfig(), fetchWebhookFormats()]);
+    publicConfig = cfg;
+    webhookFormats = formats;
+
+    if (webhookFormats.length === 0) {
+      loadError = '未能加载 Webhook 格式列表，请确认 Worker API 已正常运行。';
       return;
     }
 
-    // 初始化复制按钮文本
+    tabs = webhookFormats.map((format) => ({
+      id: format.key,
+      label: format.name
+    }));
+    activeTab = tabs[0].id;
     initCopyButtonText();
-    
-    showResult = true;
-  }
-  
-  // 获取WebHook链接
-  function getWebhookLink(key: string) {
-    const data = urlSafeBase64Encode(`${provider}|${mailUser}|${mailToken}`);
-    return `${window.location.origin}/${key}/${data}`;
-  }
+  });
 
-  function urlSafeBase64Encode(str: string) {
-    // 1. 先进行标准Base64编码
-    const base64 = btoa(str);
-
-    // 2. 替换URL不安全的字符
-    const urlSafe = base64
-      .replace(/\+/g, '-')  // 将 + 替换为 -
-      .replace(/\//g, '_'); // 将 / 替换为 _
-
-    // 3. 移除填充字符 =
-    return urlSafe.replace(/=/g, '');
+  function urlSafeBase64Encode(str: string): string {
+    const bytes = new TextEncoder().encode(str);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
   }
 
-  // 复制到剪贴板函数
+  function initCopyButtonText() {
+    const next: Record<string, string> = { root: '复制' };
+    webhookFormats.forEach((format) => {
+      next[format.key] = '复制';
+      next[`${format.key}Example`] = '复制';
+    });
+    copyButtonText = next;
+  }
+
+  function getOrigin(): string {
+    return typeof window !== 'undefined' ? window.location.origin : 'https://mail-push.example.com';
+  }
+
+  function getRootWebhookLink(emailInput: string, tokenInput: string): string {
+    const origin = getOrigin();
+    const email = emailInput.trim();
+    const token = tokenInput.trim();
+
+    if (!email && !token) {
+      return origin;
+    }
+    if (email && !token) {
+      return `${origin}/${encodeURIComponent(email)}`;
+    }
+    if (!email && token) {
+      return `${origin}/${encodeURIComponent(token)}`;
+    }
+    return `${origin}/${urlSafeBase64Encode(`${email}|${token}`)}`;
+  }
+
+  function getWebhookLink(key: string, emailInput: string, tokenInput: string): string {
+    const origin = getOrigin();
+    const email = emailInput.trim();
+    const token = tokenInput.trim();
+
+    if (!email && !token) {
+      return `${origin}/${key}`;
+    }
+    if (email && !token) {
+      return `${origin}/${key}/${encodeURIComponent(email)}`;
+    }
+    if (!email && token) {
+      return `${origin}/${key}/${encodeURIComponent(token)}`;
+    }
+    return `${origin}/${key}/${urlSafeBase64Encode(`${email}|${token}`)}`;
+  }
+
+  function getWebhookExample(key: string, emailInput: string, tokenInput: string): string {
+    const format = webhookFormats.find((f) => f.key === key);
+    if (!format) return '';
+    return format.example.replace('<WEBHOOK_URL>', getWebhookLink(key, emailInput, tokenInput));
+  }
+
+  $: rootWebhookLink = getRootWebhookLink(recipientEmail, webhookToken);
+  $: needsToken = Boolean(
+    publicConfig &&
+      (publicConfig.require_token ||
+        (recipientEmail.trim() && publicConfig.require_token_for_custom_to))
+  );
+
   async function copyToClipboard(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
@@ -82,148 +122,348 @@
       return false;
     }
   }
-  
-  // 处理复制按钮点击
-  let copyButtonText: Record<string, string> = {};
-  
-  // 初始化复制按钮文本
-  function initCopyButtonText() {
-    webhookFormats.forEach(format => {
-      copyButtonText[format.key] = '复制';
-      copyButtonText[`${format.key}Example`] = '复制';
-    });
-  }
-  
+
   async function handleCopy(type: string) {
     let textToCopy = '';
-    let buttonType = type;
+    if (type === 'root') {
+      textToCopy = rootWebhookLink;
+    } else if (type.endsWith('Example')) {
+      textToCopy = getWebhookExample(type.replace('Example', ''), recipientEmail, webhookToken);
+    } else {
+      textToCopy = getWebhookLink(type, recipientEmail, webhookToken);
+    }
 
-    if (type.endsWith('Example')) {
-      const formatKey = type.replace('Example', '');
-      textToCopy = getWebhookExample(formatKey);
-    } else {
-      textToCopy = getWebhookLink(type);
-    }
-    
     const success = await copyToClipboard(textToCopy);
-    
-    if (success) {
-      copyButtonText[buttonType] = '已复制！';
-      setTimeout(() => {
-        copyButtonText[buttonType] = '复制';
-      }, 2000);
-    } else {
-      copyButtonText[buttonType] = '复制失败';
-      setTimeout(() => {
-        copyButtonText[buttonType] = '复制';
-      }, 2000);
-    }
+    copyButtonText = { ...copyButtonText, [type]: success ? '已复制！' : '复制失败' };
+    setTimeout(() => {
+      copyButtonText = { ...copyButtonText, [type]: '复制' };
+    }, 2000);
   }
 
-  // 获取当前示例代码
-  function getWebhookExample(key: string) {
-    const format = webhookFormats.find(f => f.key === key);
-    if (!format) return '';
-    
-    // 替换示例中的占位符
-    let example = format.example;
-    const baseUrl = window.location.origin;
-    const data = urlSafeBase64Encode(`${provider}|${mailUser}|${mailToken}`);
-    
-    example = example.replace('<BASE_URL>', baseUrl);
-    example = example.replace('<BASE64_DATA>', data);
-    
-    return example;
+  async function handleTestSend(formatKey: WebhookFormat['key'], useRoot = false) {
+    const mapKey = useRoot ? 'root' : formatKey;
+    testingMap = { ...testingMap, [mapKey]: true };
+    testResultMap = { ...testResultMap, [mapKey]: null };
+    try {
+      const targetUrl = useRoot
+        ? rootWebhookLink
+        : getWebhookLink(formatKey, recipientEmail, webhookToken);
+      const result = await sendTestWebhook(targetUrl, formatKey);
+      testResultMap = { ...testResultMap, [mapKey]: result };
+    } catch (err) {
+      testResultMap = {
+        ...testResultMap,
+        [mapKey]: {
+          ok: false,
+          status: 0,
+          body: err instanceof Error ? err.message : String(err)
+        }
+      };
+    } finally {
+      testingMap = { ...testingMap, [mapKey]: false };
+    }
   }
 </script>
 
 <main>
-  <h1>Mail Push</h1>
-  
-  <FormSelect
-    id="provider"
-    label="邮件服务商:"
-    bind:value={provider}
-    options={mailProviders}
-    placeholder="请选择邮件服务商"
-  />
-  
-  <FormInput 
-    id="mail_user" 
-    label="用户名:" 
-    bind:value={mailUser} 
-    placeholder="输入邮箱用户名（不含@后缀）" 
-    autocomplete="off" 
-  />
-  
-  <FormInput 
-    id="mail_token" 
-    label="密码或授权码:" 
-    bind:value={mailToken} 
-    placeholder="输入邮箱密码或授权码（明文显示）" 
-    autocomplete="off" 
-  />
-  
-  <div class="button-container">
-    <button on:click={generateLink}>生成链接</button>
-  </div>
-  
-  {#if showResult}
-    <div id="result">
-      <TabPanel tabs={tabs} bind:activeTab>
+  <header class="hero">
+    <h1>Mail Push</h1>
+    <p class="subtitle">基于 Cloudflare Workers &amp; Email Service 的免 Token 默认 Webhook 邮件推送</p>
+    {#if publicConfig}
+      <div class="status-badges">
+        {#if publicConfig.email_domain}
+          <span class="badge">发信域名：{publicConfig.email_domain}</span>
+        {/if}
+        {#if publicConfig.has_default_to}
+          <span class="badge badge-ok">
+            默认收件人：{publicConfig.default_to_masked.join(', ')}
+          </span>
+        {/if}
+        <span class="badge badge-rate">
+          频控保护：{publicConfig.rate_limit.burst_per_10s}次/10秒 · {publicConfig.rate_limit.sustained_per_60s}次/分钟
+        </span>
+      </div>
+    {/if}
+  </header>
+
+  {#if loadError}
+    <div class="alert-error">{loadError}</div>
+  {/if}
+
+  <section class="card default-box">
+    <div class="default-header">
+      <div>
+        <h2>默认 Webhook 地址（自动识别格式，免填路径）</h2>
+        <p class="small-desc">直接向此地址 POST 企业微信 / Discord / 通用 JSON 或纯文本，未指定邮箱时自动发往默认收件人。</p>
+      </div>
+      <div class="default-actions">
+        <button type="button" on:click={() => handleCopy('root')}>
+          {copyButtonText.root || '复制'}
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          disabled={Boolean(testingMap.root)}
+          on:click={() => handleTestSend('push', true)}
+        >
+          {testingMap.root ? '发送中...' : '测试发送'}
+        </button>
+      </div>
+    </div>
+
+    <div class="root-url">{rootWebhookLink}</div>
+
+    {#if testResultMap.root}
+      <div
+        class="test-feedback"
+        class:success={testResultMap.root.ok}
+        class:error={!testResultMap.root.ok}
+      >
+        <strong>
+          {testResultMap.root.ok
+            ? '默认入口测试发送成功'
+            : `测试发送失败 (HTTP ${testResultMap.root.status})`}
+        </strong>
+        <pre>{typeof testResultMap.root.body === 'string'
+            ? testResultMap.root.body
+            : JSON.stringify(testResultMap.root.body, null, 2)}</pre>
+      </div>
+    {/if}
+  </section>
+
+  <section class="card">
+    <h3 class="section-title">自定义参数（可选）</h3>
+    <FormInput
+      id="recipient_email"
+      label="收件邮箱:"
+      bind:value={recipientEmail}
+      placeholder="留空则发往默认收件人（填写多个请用逗号分隔）"
+      autocomplete="off"
+    />
+
+    {#if needsToken}
+      <FormInput
+        id="webhook_token"
+        label="访问密钥:"
+        bind:value={webhookToken}
+        placeholder="当前模式需要填写 WEBHOOK_TOKEN"
+        autocomplete="off"
+      />
+    {/if}
+
+    <div class="hint">
+      提示：不填收件邮箱时直接使用默认邮箱；Workers Free 计划下自定义邮箱需先在 Cloudflare 后台完成验证。
+    </div>
+  </section>
+
+  {#if webhookFormats.length > 0}
+    <section id="result">
+      <TabPanel {tabs} bind:activeTab>
         {#each webhookFormats as format}
           {#if activeTab === format.key}
-              <WebhookTab
-                      format={format}
-                      link={getWebhookLink(format.key)}
-                      exampleCode={getWebhookExample(format.key)}
-                      onCopyLink={() => handleCopy(format.key)}
-                      onCopyExample={() => handleCopy(`${format.key}Example`)}
-                      copyLinkButtonText={copyButtonText[format.key] || '复制'}
-                      copyExampleButtonText={copyButtonText[`${format.key}Example`] || '复制'}
-              />
+            <WebhookTab
+              {format}
+              link={getWebhookLink(format.key, recipientEmail, webhookToken)}
+              exampleCode={getWebhookExample(format.key, recipientEmail, webhookToken)}
+              onCopyLink={() => handleCopy(format.key)}
+              onCopyExample={() => handleCopy(`${format.key}Example`)}
+              onTestSend={() => handleTestSend(format.key, false)}
+              testing={Boolean(testingMap[format.key])}
+              testResult={testResultMap[format.key] ?? null}
+              copyLinkButtonText={copyButtonText[format.key] || '复制'}
+              copyExampleButtonText={copyButtonText[`${format.key}Example`] || '复制'}
+            />
           {/if}
         {/each}
       </TabPanel>
-    </div>
+    </section>
   {/if}
-  
+
   <ProjectInfo />
 </main>
 
 <style>
   main {
-    font-family: Arial, sans-serif;
-    max-width: 800px;
-    margin: 20px auto;
-    padding: 0 20px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    max-width: 820px;
+    margin: 24px auto;
+    padding: 0 20px 40px;
+    color: #0f172a;
   }
-  
-  .button-container {
-    margin-top: 20px;
-    text-align: center;
+
+  .hero {
+    margin-bottom: 18px;
   }
-  
-  button {
-    background-color: #4CAF50;
-    color: white;
-    padding: 10px 20px;
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
+
+  h1 {
+    margin: 0 0 6px;
+    font-size: 28px;
+    color: #0f172a;
+  }
+
+  .subtitle {
+    margin: 0 0 12px;
+    color: #475569;
     font-size: 14px;
-    transition: background-color 0.3s ease;
   }
-  
-  button:hover {
-    background-color: #45a049;
+
+  .status-badges {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
   }
-  
+
+  .badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    background-color: #e0f2fe;
+    color: #0369a1;
+  }
+
+  .badge-ok {
+    background-color: #dcfce7;
+    color: #166534;
+  }
+
+  .badge-rate {
+    background-color: #f3e8ff;
+    color: #6b21a8;
+  }
+
+  .alert-error {
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    background-color: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    border-radius: 6px;
+    font-size: 14px;
+  }
+
+  .card {
+    padding: 18px 20px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background-color: #ffffff;
+    margin-bottom: 16px;
+  }
+
+  .default-box {
+    border-color: #bfdbfe;
+    background-color: #f8fbff;
+  }
+
+  .default-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .default-box h2 {
+    margin: 0 0 4px;
+    font-size: 17px;
+    color: #1e3a8a;
+  }
+
+  .small-desc {
+    margin: 0;
+    font-size: 13px;
+    color: #475569;
+  }
+
+  .default-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .root-url {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 14px;
+    color: #0f172a;
+    word-break: break-all;
+  }
+
+  .section-title {
+    margin: 0 0 14px;
+    font-size: 15px;
+    color: #1e293b;
+  }
+
+  .hint {
+    margin: 4px 0 0 110px;
+    font-size: 12px;
+    color: #64748b;
+  }
+
+  button {
+    background-color: #2563eb;
+    color: white;
+    padding: 8px 16px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background-color 0.2s ease;
+  }
+
+  button:hover:not(:disabled) {
+    background-color: #1d4ed8;
+  }
+
+  button:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
+  .btn-secondary {
+    background-color: #0ea5e9;
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background-color: #0284c7;
+  }
+
+  .test-feedback {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+
+  .test-feedback.success {
+    background-color: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+  }
+
+  .test-feedback.error {
+    background-color: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+  }
+
+  .test-feedback pre {
+    margin: 8px 0 0;
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
   #result {
-    margin-top: 20px;
-    padding: 15px;
-    border: 1px solid #ddd;
-    border-radius: 4px;
-    background-color: #f8f9fa;
+    padding: 18px 20px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background-color: #f8fafc;
   }
 </style>

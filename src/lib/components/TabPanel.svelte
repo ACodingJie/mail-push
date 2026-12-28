@@ -1,8 +1,8 @@
-<script>
-  export let tabs = [];
+<script lang="ts">
+  export let tabs: { id: string; label: string }[] = [];
   export let activeTab = '';
-  
-  function switchTab(tab) {
+
+  function switchTab(tab: string) {
     activeTab = tab;
   }
 </script>
@@ -44,9 +44,10 @@
   }
   
   .tabs button.active {
-    color: #4CAF50;
-    border-bottom: 2px solid #4CAF50;
+    color: #2563eb;
+    border-bottom: 2px solid #2563eb;
     background-color: transparent;
+    font-weight: 600;
   }
   
   .tab-content {

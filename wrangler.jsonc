@@ -1,0 +1,74 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "mail-push",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-28",
+  "compatibility_flags": ["nodejs_compat"],
+  // Optional: bind a custom domain in Cloudflare DNS (or put your real values in an untracked wrangler.local.jsonc)
+  // "routes": [
+  //   {
+  //     "pattern": "mail-push.example.com",
+  //     "custom_domain": true
+  //   }
+  // ],
+  "assets": {
+    "directory": "./build",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/",
+      "/health",
+      "/config",
+      "/formats",
+      "/send",
+      "/send/*",
+      "/discord",
+      "/discord/*",
+      "/push",
+      "/push/*"
+    ]
+  },
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RATE_LIMIT_BURST",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 5,
+        "period": 10
+      }
+    },
+    {
+      "name": "RATE_LIMIT_MINUTE",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 15,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "FROM_EMAIL": "notify@example.com",
+    "FROM_NAME": "Mail Push",
+    "DEFAULT_TO": "recipient@example.com",
+    "ALLOWED_TO": "",
+    "REQUIRE_TOKEN": "false",
+    "REQUIRE_TOKEN_FOR_CUSTOM_TO": "false",
+    "RATE_LIMIT_BURST_MAX": "5",
+    "RATE_LIMIT_MINUTE_MAX": "15"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}
