@@ -1,15 +1,15 @@
 <div class="docs">
   <h2>关于 Mail Push (Cloudflare Workers 版)</h2>
   <p>
-    Mail Push 基于 <strong>Cloudflare Workers</strong> 与 <strong>Cloudflare Email Service</strong> 构建，支持直接向根地址发起
-    Webhook POST 请求，自动识别企业微信、Discord、通用 JSON 或纯文本格式并推送为美观邮件。
+    Mail Push 基于 <strong>Cloudflare Workers</strong> 与 <strong>Cloudflare Email Service</strong> 构建，通过统一
+    <code>/webhook/&lt;token&gt;</code> 入口自动识别企业微信、Discord、通用 JSON 或纯文本格式并推送为美观邮件。
   </p>
 
   <h3>特性与防护机制</h3>
   <ul>
-    <li><strong>默认根地址直推</strong>：直接 POST 当前服务根地址（免 Token、免路径），自动识别请求体格式并发送到默认收件人。</li>
-    <li><strong>指定收件人</strong>：也可在路径或 Query 中指定已验证邮箱，如 <code>/send/you@example.com</code> 或 <code>/?to=you@example.com</code>。</li>
-    <li><strong>内置频率限制保护</strong>：接入 Cloudflare Workers 原生 Rate Limiting，默认每 10 秒最多 5 次突发、每分钟最多 15 次（按 IP 与全局双维度限流），超限自动返回 <code>HTTP 429</code> 拒绝发送并记录结构化告警日志。</li>
+    <li><strong>统一路由 <code>/webhook/&lt;token&gt;</code></strong>：自动识别请求体格式并发送到默认收件人；也支持 <code>/send/&lt;token&gt;</code>、<code>/discord/&lt;token&gt;</code>、<code>/push/&lt;token&gt;</code> 及 <code>/&lt;token&gt;</code>。</li>
+    <li><strong>Token 鉴权 + 防扫描拦截</strong>：默认校验 Worker Secret <code>WEBHOOK_TOKEN</code>（常量时间比对），并直接拒绝表单探测请求（HTTP 415），彻底免疫公网扫描器。</li>
+    <li><strong>内置频率限制保护</strong>：接入 Cloudflare Workers 原生 Rate Limiting，默认每 10 秒最多 5 次突发、每分钟最多 15 次（按 IP 与全局双维度限流），超限自动返回 <code>HTTP 429</code>。</li>
     <li><strong>免费额度说明</strong>：Cloudflare Workers Free 计划向已验证的收件邮箱发信<strong>完全免费且不计发信配额</strong>，未验证外部邮箱会被 Cloudflare 自动拦截。</li>
   </ul>
 

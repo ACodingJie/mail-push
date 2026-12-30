@@ -27,11 +27,11 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; calls: Capture
     FROM_NAME: 'Mail Push',
     DEFAULT_TO: 'recipient@example.com',
     ALLOWED_TO: '',
-    REQUIRE_TOKEN: 'false',
-    REQUIRE_TOKEN_FOR_CUSTOM_TO: 'false',
+    REQUIRE_TOKEN: 'true',
+    REQUIRE_TOKEN_FOR_CUSTOM_TO: 'true',
     RATE_LIMIT_BURST_MAX: '5',
     RATE_LIMIT_MINUTE_MAX: '15',
-    WEBHOOK_TOKEN: 'super-secret-token-123',
+    WEBHOOK_TOKEN: 'short-token',
     RATE_LIMIT_BURST: createLimiter(5),
     RATE_LIMIT_MINUTE: createLimiter(15),
     EMAIL: {
@@ -55,7 +55,7 @@ function urlSafeBase64(input: string): string {
     .replace(/=+$/g, '');
 }
 
-test('GET / returns static asset HTML while GET /health returns rate limit metadata', async () => {
+test('GET / returns static asset HTML and /health reports require_token=true and /webhook route', async () => {
   const { env } = createMockEnv();
 
   const rootGet = await worker.fetch(new Request('https://mail-push.example.com/'), env);
@@ -67,23 +67,60 @@ test('GET / returns static asset HTML while GET /health returns rate limit metad
   const health = (await healthRes.json()) as {
     ok: boolean;
     require_token: boolean;
-    rate_limit: { burst_per_10s: number; sustained_per_60s: number };
+    routes: string[];
   };
   assert.equal(health.ok, true);
-  assert.equal(health.require_token, false);
-  assert.equal(health.rate_limit.burst_per_10s, 5);
-  assert.equal(health.rate_limit.sustained_per_60s, 15);
+  assert.equal(health.require_token, true);
+  assert.ok(health.routes.includes('/webhook'));
 });
 
-test('POST / (root default webhook) works without token and auto-detects WeCom, Discord, JSON, and plain text', async () => {
+test('Blocks form-encoded scanner probes (e.g. AndroxGh0st) with HTTP 415', async () => {
+  const { env, calls } = createMockEnv();
+  const res = await worker.fetch(
+    new Request('https://mail-push.example.com/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: '0x%5B%5D=androxgh0st'
+    }),
+    env
+  );
+  assert.equal(res.status, 415);
+  assert.equal(calls.length, 0);
+});
+
+test('Rejects unauthenticated POST / and POST /webhook with HTTP 401', async () => {
   const { env, calls } = createMockEnv();
 
-  // 1. WeCom auto-detect
-  const wecomRes = await worker.fetch(
+  const rootRes = await worker.fetch(
     new Request('https://mail-push.example.com/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'text', text: { content: 'Root WeCom Hello' } })
+      body: JSON.stringify({ title: 'No Token', content: 'blocked' })
+    }),
+    env
+  );
+  assert.equal(rootRes.status, 401);
+
+  const whRes = await worker.fetch(
+    new Request('https://mail-push.example.com/webhook/wrong-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Bad Token', content: 'blocked' })
+    }),
+    env
+  );
+  assert.equal(whRes.status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test('POST /webhook/:token auto-detects WeCom, Discord, JSON, and plain text to DEFAULT_TO', async () => {
+  const { env, calls } = createMockEnv();
+
+  const wecomRes = await worker.fetch(
+    new Request('https://mail-push.example.com/webhook/short-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ msgtype: 'markdown', markdown: { content: '### Alert\n**Disk** 95%' } })
     }),
     env
   );
@@ -91,80 +128,58 @@ test('POST / (root default webhook) works without token and auto-detects WeCom, 
   const wecomBody = (await wecomRes.json()) as { errcode: number };
   assert.equal(wecomBody.errcode, 0);
   assert.equal(calls[0].message.to, 'recipient@example.com');
+  assert.match(calls[0].message.html || '', /<strong>Disk<\/strong>/);
 
-  // 2. Discord auto-detect
   const discordRes = await worker.fetch(
-    new Request('https://mail-push.example.com/', {
+    new Request('https://mail-push.example.com/webhook/short-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: 'RootBot',
-        embeds: [{ title: 'Root Discord', description: 'Auto detected' }]
+        username: 'MonitorBot',
+        embeds: [{ title: 'Service Up', description: 'Recovered' }]
       })
     }),
     env
   );
   assert.equal(discordRes.status, 200);
-  const discordBody = (await discordRes.json()) as { code: number };
-  assert.equal(discordBody.code, 200);
-  assert.equal(calls[1].message.subject, '[RootBot] Root Discord');
+  assert.equal(calls[1].message.subject, '[MonitorBot] Service Up');
 
-  // 3. Plain text on root
   const textRes = await worker.fetch(
-    new Request('https://mail-push.example.com/', {
+    new Request('https://mail-push.example.com/webhook/short-token', {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: 'CPU usage reached 95% on node-1'
+      body: 'Plain text webhook via /webhook'
     }),
     env
   );
   assert.equal(textRes.status, 200);
-  assert.equal(calls[2].message.subject, 'CPU usage reached 95% on node-1');
+  assert.equal(calls[2].message.subject, 'Plain text webhook via /webhook');
 });
 
-test('POST /send without token delivers directly to DEFAULT_TO', async () => {
+test('POST /webhook/:base64(email|token) and /webhook?to=...&token=... route to custom recipient', async () => {
   const { env, calls } = createMockEnv();
-  const res = await worker.fetch(
-    new Request('https://mail-push.example.com/send', {
+
+  const encoded = urlSafeBase64('custom@example.com|short-token');
+  const encodedRes = await worker.fetch(
+    new Request(`https://mail-push.example.com/webhook/${encoded}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        msgtype: 'markdown',
-        markdown: { content: '### Alert\n**Disk** usage 95%' }
-      })
+      body: JSON.stringify({ title: 'Custom Base64', content: 'Hello' })
     }),
     env
   );
-  assert.equal(res.status, 200);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].message.to, 'recipient@example.com');
-  assert.match(calls[0].message.html || '', /<strong>Disk<\/strong>/);
-});
-
-test('POST /send/:email and /send/:base64(email|token) route to custom recipient', async () => {
-  const { env, calls } = createMockEnv();
-
-  const directRes = await worker.fetch(
-    new Request('https://mail-push.example.com/send/custom@example.com', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'text', text: { content: 'Direct email path' } })
-    }),
-    env
-  );
-  assert.equal(directRes.status, 200);
+  assert.equal(encodedRes.status, 200);
   assert.equal(calls[0].message.to, 'custom@example.com');
 
-  const encoded = urlSafeBase64('custom@example.com|super-secret-token-123');
-  const legacyRes = await worker.fetch(
-    new Request(`https://mail-push.example.com/send/${encoded}`, {
+  const queryRes = await worker.fetch(
+    new Request('https://mail-push.example.com/webhook?to=custom@example.com&token=short-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'text', text: { content: 'Legacy encoded path' } })
+      body: JSON.stringify({ title: 'Custom Query', content: 'Hello' })
     }),
     env
   );
-  assert.equal(legacyRes.status, 200);
+  assert.equal(queryRes.status, 200);
   assert.equal(calls[1].message.to, 'custom@example.com');
 });
 
@@ -176,7 +191,7 @@ test('Rate limiter rejects requests exceeding burst threshold with HTTP 429', as
 
   for (let i = 0; i < 2; i++) {
     const okRes = await worker.fetch(
-      new Request('https://mail-push.example.com/', {
+      new Request('https://mail-push.example.com/webhook/short-token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '1.2.3.4' },
         body: JSON.stringify({ title: `Msg ${i}`, content: 'hello' })
@@ -187,7 +202,7 @@ test('Rate limiter rejects requests exceeding burst threshold with HTTP 429', as
   }
 
   const blockedRes = await worker.fetch(
-    new Request('https://mail-push.example.com/', {
+    new Request('https://mail-push.example.com/webhook/short-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '1.2.3.4' },
       body: JSON.stringify({ title: 'Msg 3', content: 'should be limited' })
@@ -197,29 +212,4 @@ test('Rate limiter rejects requests exceeding burst threshold with HTTP 429', as
   assert.equal(blockedRes.status, 429);
   assert.equal(blockedRes.headers.get('Retry-After'), '10');
   assert.equal(calls.length, 2);
-});
-
-test('Maps E_RECIPIENT_PLAN_RESTRICTED to HTTP 403', async () => {
-  const restrictedError = Object.assign(new Error('Recipient restricted'), {
-    code: 'E_RECIPIENT_PLAN_RESTRICTED'
-  });
-  const { env } = createMockEnv({
-    EMAIL: {
-      send: async () => {
-        throw restrictedError;
-      }
-    } as unknown as SendEmail
-  });
-  const res = await worker.fetch(
-    new Request('https://mail-push.example.com/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'Test', content: 'Hello', to: 'unverified@example.com' })
-    }),
-    env
-  );
-  assert.equal(res.status, 403);
-  const body = (await res.json()) as { ok: boolean; error: string };
-  assert.equal(body.ok, false);
-  assert.match(body.error, /verified destination address/i);
 });

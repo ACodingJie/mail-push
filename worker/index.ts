@@ -53,6 +53,14 @@ function isTruthyFlag(value: string | undefined): boolean {
   return normalized === 'true' || normalized === '1' || normalized === 'yes';
 }
 
+function isBlockedFormContentType(contentType: string): boolean {
+  const normalized = contentType.toLowerCase();
+  return (
+    normalized.includes('application/x-www-form-urlencoded') ||
+    normalized.includes('multipart/form-data')
+  );
+}
+
 async function handleWebhook(
   request: Request,
   env: Env,
@@ -64,15 +72,36 @@ async function handleWebhook(
     request.headers.get('CF-Connecting-IP') ||
     request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
     'unknown';
+  const contentType = request.headers.get('Content-Type') || '';
+  const fallbackFormat: FormatKey = explicitFormat === 'auto' ? 'push' : explicitFormat;
 
-  // 1. Parse body (supports JSON and plain text fallback on root/push endpoints)
+  // 1. Block form-encoded automated vulnerability probes (e.g. AndroxGh0st)
+  if (isBlockedFormContentType(contentType)) {
+    console.warn(
+      JSON.stringify({
+        event: 'blocked_form_probe',
+        content_type: contentType,
+        path: new URL(request.url).pathname,
+        ip: clientIp
+      })
+    );
+    return jsonResponse(
+      formatWebhookResponse(fallbackFormat, {
+        ok: false,
+        error: 'Unsupported Content-Type: form-encoded payloads are not accepted; use application/json or text/plain',
+        time: now
+      }),
+      415
+    );
+  }
+
+  // 2. Parse body (supports JSON and plain text on /webhook, /, and /push)
   let payload: Record<string, unknown>;
   try {
     const rawBody = await request.text();
     if (!rawBody.trim()) {
-      const respFormat = explicitFormat === 'auto' ? 'push' : explicitFormat;
       return jsonResponse(
-        formatWebhookResponse(respFormat, {
+        formatWebhookResponse(fallbackFormat, {
           ok: false,
           error: 'Empty request body',
           time: now
@@ -81,15 +110,13 @@ async function handleWebhook(
       );
     }
 
-    const contentType = request.headers.get('Content-Type') || '';
-    const looksLikeJson = contentType.includes('application/json') || rawBody.trim().startsWith('{');
+    const looksLikeJson = contentType.toLowerCase().includes('application/json') || rawBody.trim().startsWith('{');
 
     if (looksLikeJson) {
       const parsed: unknown = JSON.parse(rawBody);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        const respFormat = explicitFormat === 'auto' ? 'push' : explicitFormat;
         return jsonResponse(
-          formatWebhookResponse(respFormat, {
+          formatWebhookResponse(fallbackFormat, {
             ok: false,
             error: 'Request body must be a JSON object',
             time: now
@@ -111,9 +138,8 @@ async function handleWebhook(
       );
     }
   } catch (err) {
-    const respFormat = explicitFormat === 'auto' ? 'push' : explicitFormat;
     return jsonResponse(
-      formatWebhookResponse(respFormat, {
+      formatWebhookResponse(fallbackFormat, {
         ok: false,
         error: `Invalid JSON body: ${err instanceof Error ? err.message : String(err)}`,
         time: now
@@ -125,7 +151,7 @@ async function handleWebhook(
   const resolvedFormat: FormatKey =
     explicitFormat === 'auto' ? detectFormatFromPayload(payload) : explicitFormat;
 
-  // 2. Enforce rate limiting before sending any email
+  // 3. Enforce rate limiting before auth/sending
   const rateCheck = await checkRateLimit(env, clientIp);
   if (!rateCheck.allowed) {
     console.warn(
@@ -148,7 +174,7 @@ async function handleWebhook(
     );
   }
 
-  // 3. Resolve recipients and optional token auth
+  // 4. Resolve recipients and enforce token authentication
   const bodyTo =
     resolvedFormat === 'push' && (typeof payload.to === 'string' || Array.isArray(payload.to))
       ? (payload.to as string | string[])
@@ -175,7 +201,7 @@ async function handleWebhook(
     );
   }
 
-  // 4. Render email content
+  // 5. Render email content
   let rendered;
   try {
     rendered = renderWebhookPayload(resolvedFormat, payload, now);
@@ -199,7 +225,7 @@ async function handleWebhook(
     );
   }
 
-  // 5. Deliver via Cloudflare Email Service
+  // 6. Deliver via Cloudflare Email Service
   const sendResult = await sendViaCloudflareEmail(env, auth.recipients, rendered);
   if (!sendResult.ok) {
     console.error(
@@ -263,6 +289,7 @@ export default {
         email_domain: getSendingDomain(env.FROM_EMAIL),
         has_default_recipient: parseRecipientList(env.DEFAULT_TO).length > 0,
         require_token: isTruthyFlag(env.REQUIRE_TOKEN),
+        routes: ['/webhook', '/send', '/discord', '/push'],
         rate_limit: {
           burst_per_10s: Number(env.RATE_LIMIT_BURST_MAX || '5'),
           sustained_per_60s: Number(env.RATE_LIMIT_MINUTE_MAX || '15')
@@ -292,7 +319,7 @@ export default {
       return jsonResponse(FORMATS);
     }
 
-    // Default root webhook endpoint: POST / -> auto-detect format, send to DEFAULT_TO
+    // Root webhook endpoint (requires token when REQUIRE_TOKEN=true)
     if (request.method === 'POST' && pathname === '/') {
       return handleWebhook(request, env, 'auto', undefined);
     }
@@ -300,17 +327,25 @@ export default {
     const segments = pathname.split('/').filter(Boolean);
     if (request.method === 'POST' && (segments.length === 1 || segments.length === 2)) {
       const [first, second] = segments;
+
+      // Dedicated /webhook and /webhook/:data route (auto-detects WeCom, Discord, JSON, plain text)
+      if (first === 'webhook') {
+        return handleWebhook(request, env, 'auto', second);
+      }
+
       if (isFormatKey(first)) {
         return handleWebhook(request, env, first, second);
       }
-      // Single non-format path segment (e.g. POST /user@example.com or POST /<base64>) -> auto-detect format
+
+      // Single path segment (e.g. POST /<token> or POST /<base64(email|token)>) -> auto-detect format
       if (segments.length === 1) {
         return handleWebhook(request, env, 'auto', first);
       }
+
       return jsonResponse(
         {
           error: `Format '${first}' not found`,
-          supported_formats: FORMATS.map((f) => f.key),
+          supported_formats: ['webhook', ...FORMATS.map((f) => f.key)],
           time: formatTimestamp()
         },
         404

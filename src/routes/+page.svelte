@@ -54,7 +54,7 @@
   }
 
   function initCopyButtonText() {
-    const next: Record<string, string> = { root: '复制' };
+    const next: Record<string, string> = { webhook: '复制' };
     webhookFormats.forEach((format) => {
       next[format.key] = '复制';
       next[`${format.key}Example`] = '复制';
@@ -66,21 +66,21 @@
     return typeof window !== 'undefined' ? window.location.origin : 'https://mail-push.example.com';
   }
 
-  function getRootWebhookLink(emailInput: string, tokenInput: string): string {
+  function getUnifiedWebhookLink(emailInput: string, tokenInput: string): string {
     const origin = getOrigin();
     const email = emailInput.trim();
     const token = tokenInput.trim();
 
     if (!email && !token) {
-      return origin;
-    }
-    if (email && !token) {
-      return `${origin}/${encodeURIComponent(email)}`;
+      return `${origin}/webhook/<YOUR_TOKEN>`;
     }
     if (!email && token) {
-      return `${origin}/${encodeURIComponent(token)}`;
+      return `${origin}/webhook/${encodeURIComponent(token)}`;
     }
-    return `${origin}/${urlSafeBase64Encode(`${email}|${token}`)}`;
+    if (email && !token) {
+      return `${origin}/webhook/${encodeURIComponent(email)}`;
+    }
+    return `${origin}/webhook/${urlSafeBase64Encode(`${email}|${token}`)}`;
   }
 
   function getWebhookLink(key: string, emailInput: string, tokenInput: string): string {
@@ -89,7 +89,7 @@
     const token = tokenInput.trim();
 
     if (!email && !token) {
-      return `${origin}/${key}`;
+      return `${origin}/${key}/<YOUR_TOKEN>`;
     }
     if (email && !token) {
       return `${origin}/${key}/${encodeURIComponent(email)}`;
@@ -106,12 +106,13 @@
     return format.example.replace('<WEBHOOK_URL>', getWebhookLink(key, emailInput, tokenInput));
   }
 
-  $: rootWebhookLink = getRootWebhookLink(recipientEmail, webhookToken);
+  $: unifiedWebhookLink = getUnifiedWebhookLink(recipientEmail, webhookToken);
   $: needsToken = Boolean(
-    publicConfig &&
-      (publicConfig.require_token ||
-        (recipientEmail.trim() && publicConfig.require_token_for_custom_to))
+    !publicConfig ||
+      publicConfig.require_token ||
+      (recipientEmail.trim() && publicConfig.require_token_for_custom_to)
   );
+  $: canTestSend = !needsToken || webhookToken.trim().length > 0;
 
   async function copyToClipboard(text: string): Promise<boolean> {
     try {
@@ -125,8 +126,8 @@
 
   async function handleCopy(type: string) {
     let textToCopy = '';
-    if (type === 'root') {
-      textToCopy = rootWebhookLink;
+    if (type === 'webhook') {
+      textToCopy = unifiedWebhookLink;
     } else if (type.endsWith('Example')) {
       textToCopy = getWebhookExample(type.replace('Example', ''), recipientEmail, webhookToken);
     } else {
@@ -140,13 +141,18 @@
     }, 2000);
   }
 
-  async function handleTestSend(formatKey: WebhookFormat['key'], useRoot = false) {
-    const mapKey = useRoot ? 'root' : formatKey;
+  async function handleTestSend(formatKey: WebhookFormat['key'], useUnified = false) {
+    if (!canTestSend) {
+      alert('请先填写访问密钥（WEBHOOK_TOKEN）后再测试发送');
+      return;
+    }
+
+    const mapKey = useUnified ? 'webhook' : formatKey;
     testingMap = { ...testingMap, [mapKey]: true };
     testResultMap = { ...testResultMap, [mapKey]: null };
     try {
-      const targetUrl = useRoot
-        ? rootWebhookLink
+      const targetUrl = useUnified
+        ? unifiedWebhookLink
         : getWebhookLink(formatKey, recipientEmail, webhookToken);
       const result = await sendTestWebhook(targetUrl, formatKey);
       testResultMap = { ...testResultMap, [mapKey]: result };
@@ -168,7 +174,7 @@
 <main>
   <header class="hero">
     <h1>Mail Push</h1>
-    <p class="subtitle">基于 Cloudflare Workers &amp; Email Service 的免 Token 默认 Webhook 邮件推送</p>
+    <p class="subtitle">基于 Cloudflare Workers &amp; Email Service 的 Webhook 邮件推送服务</p>
     {#if publicConfig}
       <div class="status-badges">
         {#if publicConfig.email_domain}
@@ -179,8 +185,11 @@
             默认收件人：{publicConfig.default_to_masked.join(', ')}
           </span>
         {/if}
+        {#if publicConfig.require_token}
+          <span class="badge badge-auth">已启用 Token 鉴权保护</span>
+        {/if}
         <span class="badge badge-rate">
-          频控保护：{publicConfig.rate_limit.burst_per_10s}次/10秒 · {publicConfig.rate_limit.sustained_per_60s}次/分钟
+          频控：{publicConfig.rate_limit.burst_per_10s}次/10秒 · {publicConfig.rate_limit.sustained_per_60s}次/分钟
         </span>
       </div>
     {/if}
@@ -190,70 +199,70 @@
     <div class="alert-error">{loadError}</div>
   {/if}
 
-  <section class="card default-box">
-    <div class="default-header">
-      <div>
-        <h2>默认 Webhook 地址（自动识别格式，免填路径）</h2>
-        <p class="small-desc">直接向此地址 POST 企业微信 / Discord / 通用 JSON 或纯文本，未指定邮箱时自动发往默认收件人。</p>
-      </div>
-      <div class="default-actions">
-        <button type="button" on:click={() => handleCopy('root')}>
-          {copyButtonText.root || '复制'}
-        </button>
-        <button
-          type="button"
-          class="btn-secondary"
-          disabled={Boolean(testingMap.root)}
-          on:click={() => handleTestSend('push', true)}
-        >
-          {testingMap.root ? '发送中...' : '测试发送'}
-        </button>
-      </div>
-    </div>
-
-    <div class="root-url">{rootWebhookLink}</div>
-
-    {#if testResultMap.root}
-      <div
-        class="test-feedback"
-        class:success={testResultMap.root.ok}
-        class:error={!testResultMap.root.ok}
-      >
-        <strong>
-          {testResultMap.root.ok
-            ? '默认入口测试发送成功'
-            : `测试发送失败 (HTTP ${testResultMap.root.status})`}
-        </strong>
-        <pre>{typeof testResultMap.root.body === 'string'
-            ? testResultMap.root.body
-            : JSON.stringify(testResultMap.root.body, null, 2)}</pre>
-      </div>
-    {/if}
-  </section>
-
   <section class="card">
-    <h3 class="section-title">自定义参数（可选）</h3>
-    <FormInput
-      id="recipient_email"
-      label="收件邮箱:"
-      bind:value={recipientEmail}
-      placeholder="留空则发往默认收件人（填写多个请用逗号分隔）"
-      autocomplete="off"
-    />
-
+    <h3 class="section-title">Webhook 配置</h3>
     {#if needsToken}
       <FormInput
         id="webhook_token"
         label="访问密钥:"
         bind:value={webhookToken}
-        placeholder="当前模式需要填写 WEBHOOK_TOKEN"
+        placeholder="输入 Worker 配置的 WEBHOOK_TOKEN 路径密钥"
         autocomplete="off"
       />
     {/if}
 
+    <FormInput
+      id="recipient_email"
+      label="收件邮箱:"
+      bind:value={recipientEmail}
+      placeholder="可选：留空则发往默认收件人（多个用逗号分隔）"
+      autocomplete="off"
+    />
+
     <div class="hint">
-      提示：不填收件邮箱时直接使用默认邮箱；Workers Free 计划下自定义邮箱需先在 Cloudflare 后台完成验证。
+      提示：收件邮箱留空即发往默认收件人；Workers Free 计划下自定义邮箱需先在 Cloudflare 后台完成验证。
     </div>
+  </section>
+
+  <section class="card default-box">
+    <div class="default-header">
+      <div>
+        <h2>统一 Webhook 地址（/webhook，自动识别所有格式）</h2>
+        <p class="small-desc">向此地址 POST 企业微信 / Discord / 通用 JSON 或纯文本，自动识别格式并推送邮件。</p>
+      </div>
+      <div class="default-actions">
+        <button type="button" on:click={() => handleCopy('webhook')}>
+          {copyButtonText.webhook || '复制'}
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          disabled={Boolean(testingMap.webhook) || !canTestSend}
+          on:click={() => handleTestSend('push', true)}
+        >
+          {testingMap.webhook ? '发送中...' : '测试发送'}
+        </button>
+      </div>
+    </div>
+
+    <div class="root-url">{unifiedWebhookLink}</div>
+
+    {#if testResultMap.webhook}
+      <div
+        class="test-feedback"
+        class:success={testResultMap.webhook.ok}
+        class:error={!testResultMap.webhook.ok}
+      >
+        <strong>
+          {testResultMap.webhook.ok
+            ? '/webhook 测试发送成功'
+            : `测试发送失败 (HTTP ${testResultMap.webhook.status})`}
+        </strong>
+        <pre>{typeof testResultMap.webhook.body === 'string'
+            ? testResultMap.webhook.body
+            : JSON.stringify(testResultMap.webhook.body, null, 2)}</pre>
+      </div>
+    {/if}
   </section>
 
   {#if webhookFormats.length > 0}
@@ -325,6 +334,11 @@
   .badge-ok {
     background-color: #dcfce7;
     color: #166534;
+  }
+
+  .badge-auth {
+    background-color: #fef3c7;
+    color: #92400e;
   }
 
   .badge-rate {
