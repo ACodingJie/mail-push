@@ -72,15 +72,15 @@
     const token = tokenInput.trim();
 
     if (!email && !token) {
-      return `${origin}/webhook/<YOUR_TOKEN>`;
+      return `${origin}/<YOUR_TOKEN>`;
     }
     if (!email && token) {
-      return `${origin}/webhook/${encodeURIComponent(token)}`;
+      return `${origin}/${encodeURIComponent(token)}`;
     }
     if (email && !token) {
-      return `${origin}/webhook/${encodeURIComponent(email)}`;
+      return `${origin}/${encodeURIComponent(email)}`;
     }
-    return `${origin}/webhook/${urlSafeBase64Encode(`${email}|${token}`)}`;
+    return `${origin}/${urlSafeBase64Encode(`${email}|${token}`)}`;
   }
 
   function getWebhookLink(key: string, emailInput: string, tokenInput: string): string {
@@ -227,8 +227,8 @@
   <section class="card default-box">
     <div class="default-header">
       <div>
-        <h2>统一 Webhook 地址（/webhook，自动识别所有格式）</h2>
-        <p class="small-desc">向此地址 POST 企业微信 / Discord / 通用 JSON 或纯文本，自动识别格式并推送邮件。</p>
+        <h2>统一 Webhook 地址（/&lt;密钥&gt;，自动识别所有格式）</h2>
+        <p class="small-desc">将路径密钥直接作为入口路径（例如 <code>/webhook</code>），POST 企业微信 / Discord / 通用 JSON 或纯文本即可推送邮件。</p>
       </div>
       <div class="default-actions">
         <button type="button" on:click={() => handleCopy('webhook')}>

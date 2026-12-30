@@ -4,22 +4,22 @@ Mail Push 是一个基于 **Cloudflare Workers** 与 **Cloudflare Email Service*
 
 ## 默认 Webhook 地址
 
-推荐使用统一的 `/webhook/<YOUR_TOKEN>` 路由（将 `<YOUR_TOKEN>` 替换为你通过 `wrangler secret put WEBHOOK_TOKEN` 设置的短路径密钥）：
+将你通过 `wrangler secret put WEBHOOK_TOKEN` 设置的短路径密钥（例如 `webhook`）直接作为路径使用：
 
 ```
-https://mail-push.example.com/webhook/<YOUR_TOKEN>
+https://mail-push.example.com/<YOUR_TOKEN>
 ```
 
 - `GET /`：访问前端链接生成与在线测试页面
-- `POST /webhook/<YOUR_TOKEN>`（或 `POST /<YOUR_TOKEN>`）：统一 Webhook 入口，默认发送到 `DEFAULT_TO`，自动识别以下格式：
+- `POST /<YOUR_TOKEN>`（例如当密钥为 `webhook` 时，即为 `POST /webhook`）：统一入口，默认发送到 `DEFAULT_TO`，自动识别以下格式：
   - **企业微信机器人格式**（检测到 `msgtype`）
   - **Discord Webhook 格式**（检测到 `embeds` 或 `username`）
   - **通用 JSON 格式**（支持 `title`/`subject`、`content`/`markdown`/`html`/`text` 或任意 JSON 对象）
   - **纯文本**（直接 POST `text/plain` 字符串）
 - 也支持显式格式路由与自定义收件人：
   - `POST /send/<YOUR_TOKEN>`、`POST /discord/<YOUR_TOKEN>`、`POST /push/<YOUR_TOKEN>`
-  - `POST /webhook/<YOUR_TOKEN>?to=you@example.com` 或 `POST /webhook/<urlSafeBase64(you@example.com|YOUR_TOKEN)>`
-  - `POST /webhook` 配合 `Authorization: Bearer <YOUR_TOKEN>` 或 `X-Webhook-Token: <YOUR_TOKEN>` Header
+  - `POST /<YOUR_TOKEN>?to=you@example.com` 或 `POST /<urlSafeBase64(you@example.com|YOUR_TOKEN)>`
+  - `POST /` 配合 `Authorization: Bearer <YOUR_TOKEN>` 或 `X-Webhook-Token: <YOUR_TOKEN>` Header
 
 ## 安全与频率限制
 
@@ -34,12 +34,12 @@ https://mail-push.example.com/webhook/<YOUR_TOKEN>
 
 ```bash
 # 1. 最简纯文本推送到默认邮箱
-curl -X POST "https://mail-push.example.com/webhook/<YOUR_TOKEN>" \
+curl -X POST "https://mail-push.example.com/<YOUR_TOKEN>" \
   -H "Content-Type: text/plain" \
   -d "服务器告警：CPU 使用率超过 90%"
 
-# 2. 企业微信 Markdown 格式（直接发到 /webhook 即可自动识别）
-curl -X POST "https://mail-push.example.com/webhook/<YOUR_TOKEN>" \
+# 2. 企业微信 Markdown 格式（自动识别）
+curl -X POST "https://mail-push.example.com/<YOUR_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
     "msgtype": "markdown",
@@ -49,7 +49,7 @@ curl -X POST "https://mail-push.example.com/webhook/<YOUR_TOKEN>" \
   }'
 
 # 3. 通用 JSON 格式指定已验证收件邮箱
-curl -X POST "https://mail-push.example.com/webhook/<YOUR_TOKEN>?to=you@example.com" \
+curl -X POST "https://mail-push.example.com/<YOUR_TOKEN>?to=you@example.com" \
   -H "Content-Type: application/json" \
   -d '{
     "title": "备份完成",

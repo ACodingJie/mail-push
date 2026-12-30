@@ -75,31 +75,12 @@ async function handleWebhook(
   const contentType = request.headers.get('Content-Type') || '';
   const fallbackFormat: FormatKey = explicitFormat === 'auto' ? 'push' : explicitFormat;
 
-  // 1. Block form-encoded automated vulnerability probes (e.g. AndroxGh0st)
-  if (isBlockedFormContentType(contentType)) {
-    console.warn(
-      JSON.stringify({
-        event: 'blocked_form_probe',
-        content_type: contentType,
-        path: new URL(request.url).pathname,
-        ip: clientIp
-      })
-    );
-    return jsonResponse(
-      formatWebhookResponse(fallbackFormat, {
-        ok: false,
-        error: 'Unsupported Content-Type: form-encoded payloads are not accepted; use application/json or text/plain',
-        time: now
-      }),
-      415
-    );
-  }
-
-  // 2. Parse body (supports JSON and plain text on /webhook, /, and /push)
+  // 1. Parse body and block form-encoded scanner probes (e.g. AndroxGh0st)
   let payload: Record<string, unknown>;
   try {
     const rawBody = await request.text();
-    if (!rawBody.trim()) {
+    const trimmedBody = rawBody.trim();
+    if (!trimmedBody) {
       return jsonResponse(
         formatWebhookResponse(fallbackFormat, {
           ok: false,
@@ -110,10 +91,30 @@ async function handleWebhook(
       );
     }
 
-    const looksLikeJson = contentType.toLowerCase().includes('application/json') || rawBody.trim().startsWith('{');
+    const looksLikeJsonObject = trimmedBody.startsWith('{');
+    if (isBlockedFormContentType(contentType) && !looksLikeJsonObject) {
+      console.warn(
+        JSON.stringify({
+          event: 'blocked_form_probe',
+          content_type: contentType,
+          path: new URL(request.url).pathname,
+          ip: clientIp
+        })
+      );
+      return jsonResponse(
+        formatWebhookResponse(fallbackFormat, {
+          ok: false,
+          error: 'Unsupported Content-Type: form-encoded payloads are not accepted; use application/json or text/plain',
+          time: now
+        }),
+        415
+      );
+    }
 
-    if (looksLikeJson) {
-      const parsed: unknown = JSON.parse(rawBody);
+    const shouldParseJson = contentType.toLowerCase().includes('application/json') || looksLikeJsonObject;
+
+    if (shouldParseJson) {
+      const parsed: unknown = JSON.parse(trimmedBody);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return jsonResponse(
           formatWebhookResponse(fallbackFormat, {
@@ -289,7 +290,7 @@ export default {
         email_domain: getSendingDomain(env.FROM_EMAIL),
         has_default_recipient: parseRecipientList(env.DEFAULT_TO).length > 0,
         require_token: isTruthyFlag(env.REQUIRE_TOKEN),
-        routes: ['/webhook', '/send', '/discord', '/push'],
+        routes: ['/<token>', '/send/<token>', '/discord/<token>', '/push/<token>'],
         rate_limit: {
           burst_per_10s: Number(env.RATE_LIMIT_BURST_MAX || '5'),
           sustained_per_60s: Number(env.RATE_LIMIT_MINUTE_MAX || '15')
@@ -328,16 +329,11 @@ export default {
     if (request.method === 'POST' && (segments.length === 1 || segments.length === 2)) {
       const [first, second] = segments;
 
-      // Dedicated /webhook and /webhook/:data route (auto-detects WeCom, Discord, JSON, plain text)
-      if (first === 'webhook') {
-        return handleWebhook(request, env, 'auto', second);
-      }
-
       if (isFormatKey(first)) {
         return handleWebhook(request, env, first, second);
       }
 
-      // Single path segment (e.g. POST /<token> or POST /<base64(email|token)>) -> auto-detect format
+      // Single path segment acts directly as path token or base64(email|token), e.g. POST /webhook
       if (segments.length === 1) {
         return handleWebhook(request, env, 'auto', first);
       }
@@ -345,7 +341,7 @@ export default {
       return jsonResponse(
         {
           error: `Format '${first}' not found`,
-          supported_formats: ['webhook', ...FORMATS.map((f) => f.key)],
+          supported_formats: FORMATS.map((f) => f.key),
           time: formatTimestamp()
         },
         404
